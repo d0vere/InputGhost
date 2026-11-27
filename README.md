@@ -46,7 +46,18 @@ The policy is intentionally simple:
 
 **Foreground is always the default.** Steam Overlay is used only for applications that explicitly require it.
 
-InputGhost uses Input Director's `IDCmd.exe` utility to determine whether keyboard and mouse control is currently local or has moved to another computer.
+InputGhost communicates directly with Input Director through a persistent Windows named pipe. It queries the current focus location without repeatedly launching `IDCmd.exe`, and uses the same connection to send the configured Steam Overlay shortcut to the local Director (gaming PC).
+
+The protection method is selected when control leaves the gaming PC and remains unchanged until control returns. Switching between remote PCs does not toggle the overlay again.
+
+---
+
+## Requirements
+
+- Windows with Input Director installed and running on the gaming PC.
+- Input Director's **Allow Integration Extensions** option enabled.
+- .NET 8 Desktop Runtime for framework-dependent builds (.NET 8 SDK when building from source).
+- Steam with its in-game overlay enabled if using the optional Steam Overlay mode.
 
 ---
 
@@ -58,22 +69,30 @@ In Input Director's **Security** settings, enable:
 
 > **Allow Integration Extensions**
 
-This allows InputGhost to query Input Director's current state through `IDCmd.exe`.
+This enables the integration interface used by InputGhost. No `IDCmd.exe` path or manual executable configuration is required.
 
 ### InputGhost
 
-After launching InputGhost, open its system tray menu and select **Configure**.
+After launching InputGhost, open its system tray menu and select **Settings**.
 
 Set:
 
-- the path to Input Director's `IDCmd.exe`, located inside the Input Director installation folder;
-- the global InputGhost hotkey used to toggle the current application's **Foreground / Steam Overlay** profile.
+- **Hotkey to switch mode:** the global InputGhost shortcut used to toggle an application's **Foreground / Steam Overlay** profile;
+- **Steam Overlay hotkey:** the shortcut InputGhost sends to Steam when entering or leaving a remote session in Overlay mode. The default is `F18`, but you can configure another supported key or key combination.
+
+Click **Save** to apply the settings. These are two separate shortcuts: the first changes the application's profile, while the second triggers Steam's overlay.
 
 InputGhost stores its configuration in:
 
 ```text
 %LOCALAPPDATA%\InputGhost\config.json
 ```
+
+Existing application profiles and the global profile hotkey are retained when upgrading from an earlier configuration. If the Steam Overlay hotkey is not present in the configuration, it defaults to `F18`.
+
+### System Tray
+
+The tray menu lets you enable or disable InputGhost, change the detected application's protection profile, open Settings or exit. While the tray menu is open, InputGhost pauses monitoring and profile updates to avoid interfering with menu interaction.
 
 ---
 
@@ -90,7 +109,7 @@ If a particular game works better with the Steam Overlay strategy:
 
 Pressing the hotkey again while the same game is active removes the Overlay profile and returns it to the default **Foreground** behavior.
 
-Alternatively, the profile can be changed from the InputGhost tray menu after the application has been detected.
+Alternatively, open the InputGhost tray menu and check or uncheck **Use Steam Overlay for this application**. The menu displays the last switched application (or the detected foreground application if no previous switch has been recorded).
 
 Profiles are associated with the application's executable name.
 
@@ -98,9 +117,14 @@ Profiles are associated with the application's executable name.
 
 ## Steam Overlay Setup
 
-InputGhost uses **F18** to trigger the Steam Overlay strategy.
+InputGhost uses **F18 by default**, but the Steam Overlay shortcut is now configurable independently of the profile-switching hotkey.
 
-Steam must therefore be configured so that the corresponding overlay action can be triggered using `F18`.
+1. Make sure the Steam Overlay is enabled for the game.
+2. In Steam's in-game settings, choose the shortcut you want to use to open and close the overlay.
+3. Open InputGhost's **Settings** and set **Steam Overlay hotkey** to the same shortcut (for example, `Shift + Tab`). The **F18** button resets the field to its default.
+4. Save the settings and enable the Steam Overlay profile for the game.
+
+When control moves away from the gaming PC, InputGhost sends the configured shortcut to the local Director through Input Director's integration interface. When control returns, it sends the shortcut again to close the overlay. It does not use a Windows keyboard simulation call to trigger the overlay.
 
 This mode is intended as a fallback for games where changing the foreground window is undesirable, particularly with certain fullscreen configurations.
 
@@ -135,6 +159,8 @@ InputGhost relies on Windows foreground-window behavior, which can vary between 
 The default Foreground method works well with many borderless fullscreen games, but some titles may require the Steam Overlay profile.
 
 Games using unusual input handling, anti-cheat systems, exclusive fullscreen behavior or custom raw-input implementations may behave differently.
+
+The direct named-pipe integration relies on an undocumented internal Input Director protocol. Compatibility may change with future Input Director releases, and some keys may not be supported by its shortcut format. If communication fails, InputGhost resets the connection and attempts to reconnect during subsequent monitoring cycles. The Steam Overlay mode also depends on the game supporting the overlay and Steam using the matching shortcut.
 
 InputGhost deliberately avoids more invasive approaches:
 
