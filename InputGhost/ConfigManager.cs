@@ -57,7 +57,7 @@ namespace InputGhost
 
         private static void Normalize(AppConfig config)
         {
-            config.InputDirectorPath ??= string.Empty;
+
 
             if (config.ApplicationProfiles == null)
             {

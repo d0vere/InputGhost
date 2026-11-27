@@ -13,13 +13,19 @@ namespace InputGhost
         private const int HOTKEY_ID = 1;
         private int currentModifiers;
         private int currentKey;
-        private string inputDirectorPath = string.Empty;
+
         private AppConfig appConfig = new AppConfig();
         private IntPtr previousForegroundWindow = IntPtr.Zero;
         private Thread? monitorThread;
         private Thread? profileWatcherThread;
         private bool keepRunning = true;
         private string lastFocusState = "";
+        // The only pause mechanism: menu events and the monitor use the same gate.
+        private readonly object trayMonitorGate = new object();
+        private volatile bool trayMenuOpen;
+        private readonly InputDirectorPipeClient focusPipe = new InputDirectorPipeClient();
+
+
         private volatile bool cachedAutoOverlay = false;
 
         // Protection is selected once on LOCAL -> REMOTE and kept
@@ -118,6 +124,7 @@ namespace InputGhost
             // Let NotifyIcon / WinForms own tray-menu activation so Windows
             // handles placement and dismissal using native tray behavior.
             contextMenuStrip.Opening += contextMenuStrip_Opening;
+            contextMenuStrip.Closed += contextMenuStrip_Closed;
             notifyIcon.ContextMenuStrip = contextMenuStrip;
         }
 
@@ -131,16 +138,19 @@ namespace InputGhost
                 {
                     try
                     {
-                        string state = QueryFocusLocation();
-
-                        if (!isEnabled)
+                        // Non interrogare Input Director quando InputGhost e' disabilitato.
+                        if (!isEnabled || trayMenuOpen)
                         {
                             Thread.Sleep(200);
                             continue;
                         }
 
-                        if (state != lastFocusState)
+                        string state = QueryFocusLocation();
+
+                        lock (trayMonitorGate)
                         {
+                            if (!trayMenuOpen && state != lastFocusState)
+                            {
                             Debug.WriteLine($"[DEBUG] Cambio stato: {lastFocusState} → {state}");
 
                             bool isLocal = string.Equals(state, "LOCAL", StringComparison.OrdinalIgnoreCase);
@@ -213,6 +223,7 @@ namespace InputGhost
                             }
 
                             lastFocusState = state;
+                            }
                         }
 
                         Thread.Sleep(50);
@@ -220,6 +231,7 @@ namespace InputGhost
                     catch (Exception ex)
                     {
                         Debug.WriteLine($"[ERRORE] {ex.Message}");
+                        Thread.Sleep(200); // evita il busy-loop in caso di errore
                     }
                 }
             });
@@ -236,6 +248,11 @@ namespace InputGhost
 
                 while (keepRunning)
                 {
+                    if (trayMenuOpen)
+                    {
+                        Thread.Sleep(100);
+                        continue;
+                    }
                     try
                     {
                         // Resolve the HWND captured by the V1 critical path.
@@ -328,35 +345,123 @@ namespace InputGhost
 
         private void SimulateF18()
         {
-            keybd_event(VK_F18, 0, KEYEVENTF_KEYDOWN, 0);
-            keybd_event(VK_F18, 0, KEYEVENTF_KEYUP, 0);
+            // Nome storico conservato per non cambiare la logica delle transizioni.
+            // Non simuliamo piu' input Windows: chiediamo a Input Director di
+            // consegnare la scorciatoia esclusivamente al Director locale.
+            try
+            {
+                int configuredKey = appConfig.SteamOverlayKey is >= 1 and <= 255
+                    ? appConfig.SteamOverlayKey : VK_F18;
+                string keyName = InputDirectorKeyName(configuredKey);
+                int modifiers = appConfig.SteamOverlayModifiers & 0x0007;
+                var steps = new System.Collections.Generic.List<string>();
+                if ((modifiers & 0x0002) != 0) steps.Add("LeftCtrl:D");
+                if ((modifiers & 0x0001) != 0) steps.Add("LeftAlt:D");
+                if ((modifiers & 0x0004) != 0) steps.Add("LeftShift:D");
+                steps.Add(keyName);
+                if ((modifiers & 0x0004) != 0) steps.Add("LeftShift:U");
+                if ((modifiers & 0x0001) != 0) steps.Add("LeftAlt:U");
+                if ((modifiers & 0x0002) != 0) steps.Add("LeftCtrl:U");
+
+                // L'unico chiamante e' il thread monitor. La query FocusLocation
+                // e SendKeys condividono quindi senza concorrenza la stessa pipe.
+                focusPipe.SendKeysToDirector(string.Join("|", steps), TimeSpan.FromMilliseconds(1500));
+            }
+            catch (Exception ex)
+            {
+                // NON rilanciare: un timeout puo' verificarsi dopo l'invio dei
+                // tasti. Ripetere la transizione rischia di richiudere l'overlay.
+                Debug.WriteLine($"[Steam Overlay RPC] {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        private static string InputDirectorKeyName(int key)
+        {
+            // Nomi conformi alla lista di IDCmd -sendkeys (Input Director).
+            if (key is >= 0x41 and <= 0x5A || key is >= 0x30 and <= 0x39)
+                return ((char)key).ToString();
+            if (key is >= 0x70 and <= 0x87)
+                return "F" + (key - 0x70 + 1).ToString();
+            if (key is >= 0x60 and <= 0x69)
+                return "Keypad" + (key - 0x60).ToString();
+            return key switch
+            {
+                0x03 => "CtrlBrk",
+                0x08 => "BckSpce",
+                0x09 => "Tab",
+                0x0C => "Clear",
+                0x0D => "Enter",
+                0x13 => "Pause",
+                0x14 => "CapsLock",
+                0x1B => "Esc",
+                0x20 => "SpaceBar",
+                0x21 => "PgUp",
+                0x22 => "PgDn",
+                0x23 => "End",
+                0x24 => "Home",
+                0x25 => "LeftArrow",
+                0x26 => "UpArrow",
+                0x27 => "RightArrow",
+                0x28 => "DownArrow",
+                0x2C => "PrintScr",
+                0x2D => "Insert",
+                0x2E => "Delete",
+                0x5B => "LeftWin",
+                0x5C => "RightWin",
+                0x5D => "Apps",
+                0x6A => "Keypad*",
+                0x6B => "Keypad+",
+                0x6C => "KeypadSep",
+                0x6D => "Keypad-",
+                0x6E => "Keypad.",
+                0x6F => "Keypad/",
+                0x90 => "Numlock",
+                0x91 => "Scrolllock",
+                0xA0 => "LeftShift",
+                0xA1 => "RightShift",
+                0xA2 => "LeftCtrl",
+                0xA3 => "RightCtrl",
+                0xA4 => "LeftAlt",
+                0xA5 => "RightAlt",
+                0xA6 => "BrowserBack",
+                0xA7 => "BrowserForward",
+                0xA8 => "BrowserRefresh",
+                0xA9 => "BrowserStop",
+                0xAA => "BrowserSearch",
+                0xAB => "BrowserFavorites",
+                0xAC => "BrowserStart",
+                0xAD => "VolumeMute",
+                0xAE => "VolumeDown",
+                0xAF => "VolumeUp",
+                0xB0 => "NextTrack",
+                0xB1 => "PrevTrack",
+                0xB2 => "StopMedia",
+                0xB3 => "PlayPause",
+                0xB4 => "Mail",
+                0xB5 => "SelectMedia",
+                0xB6 => "StartApp1",
+                0xB7 => "StartApp2",
+                0xBA => ";",
+                0xBB => "=",
+                0xBC => ",",
+                0xBD => "-",
+                0xBE => ".",
+                0xBF => "/",
+                0xC0 => "BackQuote",
+                0xDB => "[",
+                0xDC => "BackSlash",
+                0xDD => "]",
+                0xDE => "Apostrophe",
+                _ => throw new NotSupportedException(
+                    $"Tasto Steam Overlay 0x{key:X2} non mappato per Input Director.")
+            };
         }
 
         private string QueryFocusLocation()
         {
-            using (var process = new Process())
-            {
-                if (string.IsNullOrEmpty(inputDirectorPath) || !File.Exists(inputDirectorPath))
-                {
-                    Debug.WriteLine("[ERROR] Input Director command path is invalid.");
-                    return string.IsNullOrEmpty(lastFocusState) ? "UNKNOWN" : lastFocusState;
-                }
-
-                process.StartInfo.FileName = inputDirectorPath;
-                process.StartInfo.Arguments = "-queryFocusLocation";
-                process.StartInfo.RedirectStandardOutput = true;
-                process.StartInfo.UseShellExecute = false;
-                process.StartInfo.CreateNoWindow = true;
-
-                process.Start();
-                string output = process.StandardOutput.ReadToEnd().Trim();
-                process.WaitForExit();
-
-                Debug.WriteLine($"[DEBUG] Current Input Director state: {output}");
-                return output;
-            }
+            // Solo Named Pipe persistente; nessuna chiamata a IDCmd.
+            return focusPipe.QueryFocusLocation(TimeSpan.FromMilliseconds(700));
         }
-
         private bool ForceSetForegroundWindow(IntPtr hWnd)
         {
             if (hWnd == IntPtr.Zero || !IsWindow(hWnd))
@@ -397,7 +502,7 @@ namespace InputGhost
         {
             currentModifiers = appConfig.HotkeyModifiers;
             currentKey = appConfig.HotkeyKey;
-            inputDirectorPath = appConfig.InputDirectorPath;
+
         }
 
         private void RegisterHotkey()
@@ -419,6 +524,8 @@ namespace InputGhost
 
         private void OnHotkeyPressed()
         {
+            if (trayMenuOpen)
+                return;
             if ((DateTime.Now - lastHotkeyTime).TotalMilliseconds < HOTKEY_DEBOUNCE_MS)
                 return;
 
@@ -483,9 +590,18 @@ namespace InputGhost
 
         private void contextMenuStrip_Opening(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            // Wait for any already-started transition before the menu becomes visible.
+            lock (trayMonitorGate)
+                trayMenuOpen = true;
             // Refresh dynamic profile state immediately before WinForms displays
             // the tray menu. Placement and dismissal are handled by NotifyIcon.
             PrepareProfileMenu();
+        }
+
+        private void contextMenuStrip_Closed(object? sender, ToolStripDropDownClosedEventArgs e)
+        {
+            lock (trayMonitorGate)
+                trayMenuOpen = false;
         }
 
         private void PrepareProfileMenu()
@@ -595,11 +711,14 @@ namespace InputGhost
         {
             using (var configForm = new ConfigForm(appConfig))
             {
+                configForm.PrepareSteamOverlaySettings(appConfig);
                 if (configForm.ShowDialog() == DialogResult.OK)
                 {
                     appConfig.HotkeyModifiers = configForm.SelectedModifiers;
                     appConfig.HotkeyKey = configForm.SelectedKey;
-                    appConfig.InputDirectorPath = configForm.InputDirectorPath;
+                    appConfig.SteamOverlayModifiers = configForm.SelectedSteamOverlayModifiers;
+                    appConfig.SteamOverlayKey = configForm.SelectedSteamOverlayKey;
+
                     ConfigManager.Save(appConfig);
                     ApplyConfig();
 
@@ -635,6 +754,7 @@ namespace InputGhost
             if (disposing)
             {
                 keepRunning = false;
+                focusPipe.Dispose();
                 if (hiddenWindow != null)
                     UnregisterHotKey(hiddenWindow!.Handle, HOTKEY_ID);
                 hiddenWindow?.Dispose();

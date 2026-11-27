@@ -1,6 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.IO;
+
 using System.Windows.Forms;
 
 namespace InputGhost
@@ -9,16 +9,16 @@ namespace InputGhost
     {
         public int SelectedModifiers { get; private set; }
         public int SelectedKey { get; private set; }
-        public string InputDirectorPath { get; private set; } = string.Empty;
+
 
         public ConfigForm(AppConfig currentConfig)
         {
             InitializeComponent();
             SelectedModifiers = currentConfig.HotkeyModifiers;
             SelectedKey = currentConfig.HotkeyKey;
-            InputDirectorPath = currentConfig.InputDirectorPath;
+
             UpdateHotkeyDisplay();
-            txtInputDirectorPath.Text = InputDirectorPath;
+
         }
 
         private void UpdateHotkeyDisplay()
@@ -48,18 +48,7 @@ namespace InputGhost
             UpdateHotkeyDisplay();
         }
 
-        private void btnBrowse_Click(object sender, EventArgs e)
-        {
-            using (var ofd = new OpenFileDialog())
-            {
-                ofd.Filter = "Executable files (*.exe)|*.exe|All files (*.*)|*.*";
-                ofd.Title = "Select Input Director IDCmd.exe";
-                if (ofd.ShowDialog() == DialogResult.OK)
-                {
-                    txtInputDirectorPath.Text = ofd.FileName;
-                }
-            }
-        }
+
 
         private void btnSave_Click(object sender, EventArgs e)
         {
@@ -70,14 +59,10 @@ namespace InputGhost
                 return;
             }
 
-            if (string.IsNullOrWhiteSpace(txtInputDirectorPath.Text) || !File.Exists(txtInputDirectorPath.Text))
-            {
-                MessageBox.Show("The Input Director path is invalid or does not exist.", "InputGhost", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+
 
             // Aggiorna proprietà
-            InputDirectorPath = txtInputDirectorPath.Text.Trim();
+
 
             this.DialogResult = DialogResult.OK;
             this.Close();
